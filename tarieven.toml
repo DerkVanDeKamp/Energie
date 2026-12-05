@@ -1,0 +1,21 @@
+# Jouw energietarieven. Haal ze uit je contract of jaarafrekening.
+# Gebruik prijzen INCLUSIEF energiebelasting, ODE en btw (het "all-in" tarief).
+# De waarden hieronder zijn voorbeelden, geen actuele prijzen.
+
+# Prijs per kWh stroom die je afneemt
+stroom_per_kwh = 0.27
+
+# Wat je krijgt per teruggeleverde kWh. Met salderen (t/m 2026) is dit gelijk aan
+# stroom_per_kwh. Zonder salderen: de terugleververgoeding van je leverancier.
+teruglevering_per_kwh = 0.27
+
+# Prijs per m3 gas
+gas_per_m3 = 1.40
+
+# Vaste kosten per maand voor stroom + gas samen: vastrecht leverancier plus
+# netbeheerkosten (staat apart op je rekening)
+vaste_kosten_per_maand = 75.00
+
+# Vermindering energiebelasting per jaar (incl. btw). Wordt per maand verrekend.
+# Zet op 0 als je die niet krijgt (bijv. geen woonfunctie).
+vermindering_energiebelasting_per_jaar = 630.00

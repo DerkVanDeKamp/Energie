@@ -57,6 +57,8 @@ Exports van bijvoorbeeld HomeWizard of P1 Monitor werken direct, zowel met stand
 
 ### Exports van je leverancier
 
+**ENGIE** ("Export verbruiken", verbruik per uur met kolommen `Datum, EAN, Verbruik, Type, Tarief`) werkt direct. Zie `voorbeeld/engie_export.csv`. Ook andere exports in deze "lange" vorm (een kolom `Type` met Gas/Elektriciteit/Teruglevering en een kolom `Verbruik`) worden herkend.
+
 Eneco, Vattenfall, Essent en anderen laten je in de app of op Mijn-omgeving je verbruik of meterstanden downloaden als CSV. Werkt het niet meteen, dan heet een kolom vaak net anders. Hernoem die kolomkop dan naar `datum`, `gas` of `stroom`.
 
 ## Tarieven
@@ -72,6 +74,8 @@ Pas `tarieven.toml` aan met de prijzen uit je contract. Dit bestand wordt automa
 | `vermindering_energiebelasting_per_jaar` | belastingkorting, wordt per maand verrekend |
 
 De waarden in het bestand zijn voorbeelden, geen actuele prijzen. Let op: salderen stopt per 1 januari 2027. Zet `teruglevering_per_kwh` dan op de terugleververgoeding van je leverancier.
+
+Teruglevering wordt per maand helemaal tegen `teruglevering_per_kwh` verrekend. Lever je over een heel jaar meer terug dan je afneemt, dan krijg je voor dat overschot in het echt alleen de (lagere) terugleververgoeding. Je jaartotaal valt dan te gunstig uit.
 
 Vaste kosten worden naar rato berekend als een maand maar deels in je data zit.
 

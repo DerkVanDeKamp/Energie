@@ -76,3 +76,12 @@ def test_main_schrijft_csv(tmp_path):
     uit = tmp_path / "uit.csv"
     assert e.main([str(VOORBEELD / "meterstanden.csv"), "--uitvoer", str(uit)]) == 0
     assert uit.read_text(encoding="utf-8").startswith("maand;gas_m3")
+
+
+def test_engie_lang_formaat():
+    assert e.lees_datum("4-12-2026, 23:00:00") == datetime(2026, 12, 4, 23)
+    reeksen = e.lees_csv(VOORBEELD / "engie_export.csv")
+    assert {r.naam: r.soort for r in reeksen} == {"Gas": e.GAS, "Elektriciteit": e.STROOM, "Teruglevering": e.TERUG}
+    maanden = {m.maand: m for m in e.bereken(reeksen, e.STANDAARD_TARIEVEN)}
+    assert maanden["2026-12"].gas_m3 == pytest.approx(0.795)
+    assert maanden["2026-11"].terug_kwh == pytest.approx(1.204)

@@ -56,6 +56,17 @@ def soort_kolom(naam: str) -> str | None:
     return None
 
 
+TYPE_WOORDEN = ("type", "soort", "energiesoort", "product", "energie")
+WAARDE_WOORDEN = ("verbruik", "waarde", "hoeveelheid", "value", "amount", "volume")
+
+
+def zoek_kolom(kop: list[str], woorden: tuple[str, ...]) -> int | None:
+    for i, c in enumerate(kop):
+        if c.strip().lower() in woorden:
+            return i
+    return None
+
+
 def is_datum_kolom(naam: str) -> bool:
     n = naam.strip().lower()
     return any(n == w or n.startswith(w) for w in DATUM_WOORDEN)
@@ -74,7 +85,7 @@ DATUM_FORMATEN = (
 
 
 def lees_datum(tekst: str) -> datetime | None:
-    t = tekst.strip().strip('"')
+    t = tekst.strip().strip('"').replace(", ", " ")  # ENGIE: "4-12-2026, 23:00:00"
     if not t:
         return None
     t = re.sub(r"(\d{2}:\d{2}(?::\d{2})?)(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$", r"\1", t)  # tijdzone/fracties na de tijd weg
@@ -137,10 +148,14 @@ def lees_csv(pad: Path) -> list[Reeks]:
 
     rijen = list(csv.reader(io.StringIO("\n".join(regels)), delimiter=scheiding))
 
-    # Zoek de kopregel: eerste regel met een datumkolom en minstens één meetkolom.
+    # Zoek de kopregel. Twee vormen:
+    #  - breed: een datumkolom plus kolommen als 'gas' en 'stroom'
+    #  - lang (bijv. ENGIE): datum, een kolom 'Type' (Gas/Elektriciteit/...) en een kolom 'Verbruik'
     kop_index = None
     for i, rij in enumerate(rijen[:30]):
-        if any(is_datum_kolom(c) for c in rij) and any(soort_kolom(c) for c in rij):
+        if any(is_datum_kolom(c) for c in rij) and (
+            any(soort_kolom(c) for c in rij) or (zoek_kolom(rij, TYPE_WOORDEN) is not None and zoek_kolom(rij, WAARDE_WOORDEN) is not None)
+        ):
             kop_index = i
             break
     if kop_index is None:
@@ -150,17 +165,33 @@ def lees_csv(pad: Path) -> list[Reeks]:
 
     kop = rijen[kop_index]
     datum_kol = next(i for i, c in enumerate(kop) if is_datum_kolom(c))
-    reeksen = {i: Reeks(c.strip(), soort) for i, c in enumerate(kop) if i != datum_kol and (soort := soort_kolom(c))}
+    type_kol, waarde_kol = zoek_kolom(kop, TYPE_WOORDEN), zoek_kolom(kop, WAARDE_WOORDEN)
+    lang = type_kol is not None and waarde_kol is not None and not any(
+        soort_kolom(c) for i, c in enumerate(kop) if i != datum_kol
+    )
 
-    for rij in rijen[kop_index + 1 :]:
-        if datum_kol >= len(rij):
-            continue
-        moment = lees_datum(rij[datum_kol])
-        if moment is None:
-            continue
-        for i, reeks in reeksen.items():
-            if i < len(rij) and (waarde := lees_getal(rij[i])) is not None:
-                reeks.punten.append((moment, waarde))
+    if lang:
+        reeksen_lang: dict[str, Reeks] = {}
+        for rij in rijen[kop_index + 1 :]:
+            if max(datum_kol, type_kol, waarde_kol) >= len(rij):
+                continue
+            moment, naam = lees_datum(rij[datum_kol]), rij[type_kol].strip()
+            soort = soort_kolom(naam)
+            if moment is None or soort is None or (waarde := lees_getal(rij[waarde_kol])) is None:
+                continue
+            reeksen_lang.setdefault(naam, Reeks(naam, soort)).punten.append((moment, waarde))
+        reeksen = dict(enumerate(reeksen_lang.values()))
+    else:
+        reeksen = {i: Reeks(c.strip(), soort) for i, c in enumerate(kop) if i != datum_kol and (soort := soort_kolom(c))}
+        for rij in rijen[kop_index + 1 :]:
+            if datum_kol >= len(rij):
+                continue
+            moment = lees_datum(rij[datum_kol])
+            if moment is None:
+                continue
+            for i, reeks in reeksen.items():
+                if i < len(rij) and (waarde := lees_getal(rij[i])) is not None:
+                    reeks.punten.append((moment, waarde))
 
     resultaat = [r for r in reeksen.values() if r.punten]
     for r in resultaat:

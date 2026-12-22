@@ -21,7 +21,7 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
@@ -54,6 +54,11 @@ def soort_kolom(naam: str) -> str | None:
     if any(w in n for w in STROOM_WOORDEN):
         return STROOM
     return None
+
+
+def is_dal(naam: str) -> bool:
+    """Dal-/laagtarief? T1 is in Nederland het daltelwerk."""
+    return re.search(r"(?<![a-z0-9])(dal|laag|t1|tarief 1)(?![a-z0-9])", naam.lower()) is not None
 
 
 TYPE_WOORDEN = ("type", "soort", "energiesoort", "product", "energie")
@@ -128,6 +133,7 @@ class Reeks:
     naam: str
     soort: str
     punten: list[tuple[datetime, float]] = field(default_factory=list)
+    dal: bool = False  # geteld op het daltelwerk (alleen stroom en teruglevering)
 
 
 def lees_csv(pad: Path) -> list[Reeks]:
@@ -171,6 +177,7 @@ def lees_csv(pad: Path) -> list[Reeks]:
     )
 
     if lang:
+        tarief_kol = zoek_kolom(kop, ("tarief",))
         reeksen_lang: dict[str, Reeks] = {}
         for rij in rijen[kop_index + 1 :]:
             if max(datum_kol, type_kol, waarde_kol) >= len(rij):
@@ -179,10 +186,17 @@ def lees_csv(pad: Path) -> list[Reeks]:
             soort = soort_kolom(naam)
             if moment is None or soort is None or (waarde := lees_getal(rij[waarde_kol])) is None:
                 continue
-            reeksen_lang.setdefault(naam, Reeks(naam, soort)).punten.append((moment, waarde))
+            dal = soort != GAS and tarief_kol is not None and tarief_kol < len(rij) and is_dal(rij[tarief_kol])
+            if dal:
+                naam += " dal"
+            reeksen_lang.setdefault(naam, Reeks(naam, soort, dal=dal)).punten.append((moment, waarde))
         reeksen = dict(enumerate(reeksen_lang.values()))
     else:
-        reeksen = {i: Reeks(c.strip(), soort) for i, c in enumerate(kop) if i != datum_kol and (soort := soort_kolom(c))}
+        reeksen = {
+            i: Reeks(c.strip(), soort, dal=soort != GAS and is_dal(c))
+            for i, c in enumerate(kop)
+            if i != datum_kol and (soort := soort_kolom(c))
+        }
         for rij in rijen[kop_index + 1 :]:
             if datum_kol >= len(rij):
                 continue
@@ -270,20 +284,18 @@ def standen_per_maand(punten: list[tuple[datetime, float]]) -> tuple[dict[str, f
     return per_maand, dekking
 
 
-def verbruik_per_maand(punten: list[tuple[datetime, float]]) -> tuple[dict[str, float], dict[str, float]]:
-    """Telt verbruik per periode op. De gedekte dagen worden geschat uit de
-    gebruikelijke afstand tussen twee regels (per uur, dag of maand)."""
+def verbruik_per_maand(punten: list[tuple[datetime, float]]) -> dict[str, float]:
+    """Telt verbruik per periode op."""
     per_maand: dict[str, float] = {}
-    aantal: dict[str, int] = {}
     for moment, waarde in punten:
-        m = maand_van(moment)
-        per_maand[m] = per_maand.get(m, 0.0) + waarde
-        aantal[m] = aantal.get(m, 0) + 1
-    momenten = sorted({t for t, _ in punten})
+        per_maand[maand_van(moment)] = per_maand.get(maand_van(moment), 0.0) + waarde
+    return per_maand
+
+
+def dagen_per_regel(momenten: list[datetime]) -> float:
+    """Gebruikelijke afstand tussen twee regels in dagen (per uur, dag of maand)."""
     gaten = sorted((b - a).total_seconds() / 86400 for a, b in zip(momenten, momenten[1:]))
-    stap = gaten[len(gaten) // 2] if gaten else 1.0
-    dekking = {m: min(n * stap, dagen_in_maand(m)) for m, n in aantal.items()}
-    return per_maand, dekking
+    return gaten[len(gaten) // 2] if gaten else 1.0
 
 
 # --------------------------------------------------------------------------- #
@@ -297,18 +309,118 @@ STANDAARD_TARIEVEN = {
     "vaste_kosten_per_maand": 75.00,
     "vermindering_energiebelasting_per_jaar": 630.00,
 }
+OPTIONELE_TARIEVEN = ("stroom_dal_per_kwh", "terugleverkosten_per_kwh")
+BEKENDE_TARIEVEN = {*STANDAARD_TARIEVEN, *OPTIONELE_TARIEVEN, "salderen"}
 
 
-def lees_tarieven(pad: Path | None) -> dict[str, float]:
-    tarieven = dict(STANDAARD_TARIEVEN)
-    if pad is not None:
-        with pad.open("rb") as f:
-            gelezen = tomllib.load(f)
-        onbekend = set(gelezen) - set(tarieven)
-        if onbekend:
-            raise ValueError(f"Onbekende tarieven in {pad}: {', '.join(sorted(onbekend))}")
-        tarieven.update({k: float(v) for k, v in gelezen.items()})
+@dataclass
+class Tarief:
+    """Tarieven die gelden van `van` tot en met `tot_en_met` (None = onbegrensd)."""
+
+    stroom_per_kwh: float
+    gas_per_m3: float
+    vaste_kosten_per_maand: float
+    vermindering_energiebelasting_per_jaar: float
+    teruglevering_per_kwh: float = 0.0
+    stroom_dal_per_kwh: float | None = None
+    terugleverkosten_per_kwh: float = 0.0
+    salderen: bool = False
+    van: date | None = None
+    tot_en_met: date | None = None
+
+    def stroomprijs(self, dal: bool) -> float:
+        return self.stroom_dal_per_kwh if dal and self.stroom_dal_per_kwh is not None else self.stroom_per_kwh
+
+    def terugleverprijs(self, dal: bool) -> float:
+        """Wat een teruggeleverde kWh oplevert, na aftrek van terugleverkosten."""
+        vergoeding = self.stroomprijs(dal) if self.salderen else self.teruglevering_per_kwh
+        return vergoeding - self.terugleverkosten_per_kwh
+
+    @property
+    def vast_per_maand(self) -> float:
+        return self.vaste_kosten_per_maand - self.vermindering_energiebelasting_per_jaar / 12
+
+    def __str__(self) -> str:
+        van = f"van {self.van:%d-%m-%Y}" if self.van else "vanaf het begin"
+        return f"{van} t/m {self.tot_en_met:%d-%m-%Y}" if self.tot_en_met else f"{van}, zonder einddatum"
+
+
+def maak_tarief(waarden: dict, waar: str) -> Tarief:
+    onbekend = set(waarden) - BEKENDE_TARIEVEN - {"van", "tot_en_met"}
+    if onbekend:
+        raise ValueError(f"Onbekende tarieven in {waar}: {', '.join(sorted(onbekend))}")
+    nodig = set(STANDAARD_TARIEVEN) - ({"teruglevering_per_kwh"} if waarden.get("salderen") else set())
+    if ontbreekt := nodig - set(waarden):
+        raise ValueError(f"Ontbrekende tarieven in {waar}: {', '.join(sorted(ontbreekt))}")
+    schoon: dict = {}
+    for naam, waarde in waarden.items():
+        if naam in ("van", "tot_en_met"):
+            if type(waarde) is not date:
+                raise ValueError(f"{naam} in {waar} moet een datum zijn zonder aanhalingstekens, bijv. 2027-01-01")
+            schoon[naam] = waarde
+        elif naam == "salderen":
+            if not isinstance(waarde, bool):
+                raise ValueError(f"salderen in {waar} moet true of false zijn")
+            schoon[naam] = waarde
+        else:
+            schoon[naam] = float(waarde)
+    return Tarief(**schoon)
+
+
+def lees_tarieven(pad: Path | None) -> list[Tarief]:
+    """Tarieven op volgorde van datum. Zonder [[periode]] in het bestand geldt één tarief
+    voor alles. Waarden boven de eerste [[periode]] gelden voor elke periode."""
+    if pad is None:
+        return [maak_tarief(STANDAARD_TARIEVEN, "standaardtarieven")]
+    with pad.open("rb") as f:
+        gelezen = tomllib.load(f)
+    periodes = gelezen.pop("periode", None)
+    if periodes is None:
+        return [maak_tarief(STANDAARD_TARIEVEN | gelezen, str(pad))]
+    if not isinstance(periodes, list) or not periodes:
+        raise ValueError(f"Schrijf periodes in {pad} als [[periode]], met dubbele haken")
+
+    tarieven = [maak_tarief(gelezen | p, f"{pad}, periode {i}") for i, p in enumerate(periodes, 1)]
+    if any(t.van is None for t in tarieven):
+        raise ValueError(f"Elke [[periode]] in {pad} heeft een begindatum nodig: van = 2027-01-01")
+    tarieven.sort(key=lambda t: t.van)
+    for t, volgende in zip(tarieven, tarieven[1:]):
+        dag_ervoor = volgende.van - timedelta(days=1)
+        if t.tot_en_met is None:
+            t.tot_en_met = dag_ervoor
+        if t.tot_en_met != dag_ervoor:
+            raise ValueError(f"Periodes in {pad} sluiten niet aan: {t}, daarna {volgende}")
+    for t in tarieven:
+        if t.tot_en_met and t.tot_en_met < t.van:
+            raise ValueError(f"Periode in {pad} eindigt voor hij begint: {t}")
     return tarieven
+
+
+def tarief_op(tarieven: list[Tarief], moment: datetime) -> int:
+    """Index van het tarief op dit moment. Vóór de eerste periode geldt de eerste,
+    na de laatste de laatste."""
+    return max((i for i, t in enumerate(tarieven) if t.van is None or t.van <= moment.date()), default=0)
+
+
+def buiten_periodes(reeksen: list[Reeks], tarieven: list[Tarief], modus: str) -> bool:
+    """Is er verbruik op dagen waarvoor geen tarief is ingevuld?"""
+    begin = min(r.punten[0][0] for r in reeksen)
+    eind = max(r.punten[-1][0] for r in reeksen)
+    if modus == "standen":  # een stand om 0:00 telt voor de dag ervoor
+        eind -= timedelta(microseconds=1)
+    van, tot = tarieven[0].van, tarieven[-1].tot_en_met
+    return (van is not None and begin.date() < van) or (tot is not None and eind.date() > tot)
+
+
+def knip_standen(punten: list[tuple[datetime, float]], grenzen: list[datetime]) -> list[tuple[datetime, float]]:
+    """Voegt op elke grens tussen twee aflezingen een berekende stand toe."""
+    uit = punten[:1]
+    for (t0, v0), (t1, v1) in zip(punten, punten[1:]):
+        for g in grenzen:
+            if t0 < g < t1:
+                uit.append((g, v0 + (v1 - v0) * ((g - t0) / (t1 - t0))))
+        uit.append((t1, v1))
+    return uit
 
 
 @dataclass
@@ -334,33 +446,49 @@ def kies_modus(reeksen: list[Reeks], modus: str = "auto") -> str:
     return "standen" if all(lijkt_op_standen(r) for r in reeksen) else "verbruik"
 
 
-def bereken(reeksen: list[Reeks], tarieven: dict[str, float], modus: str = "auto") -> list[Maand]:
+def bereken(reeksen: list[Reeks], tarieven: list[Tarief], modus: str = "auto") -> list[Maand]:
     modus = kies_modus(reeksen, modus)
     maanden: dict[str, Maand] = {}
-    dekking: dict[str, float] = {}
-    for reeks in reeksen:
-        verdeel = standen_per_maand if modus == "standen" else verbruik_per_maand
-        per_maand, gedekt = verdeel(reeks.punten)
-        for m, dagen in gedekt.items():
-            dekking[m] = max(dekking.get(m, 0.0), dagen)
-        for m, hoeveelheid in per_maand.items():
-            rij = maanden.setdefault(m, Maand(m))
-            if reeks.soort == GAS:
-                rij.gas_m3 += hoeveelheid
-            elif reeks.soort == STROOM:
-                rij.stroom_kwh += hoeveelheid
-            else:
-                rij.terug_kwh += hoeveelheid
+    dekking: dict[tuple[str, int], float] = {}  # gedekte dagen per maand en tarief
+    grenzen = [datetime(t.van.year, t.van.month, t.van.day) for t in tarieven[1:]]
 
-    vast_per_maand = tarieven["vaste_kosten_per_maand"] - tarieven["vermindering_energiebelasting_per_jaar"] / 12
+    for reeks in reeksen:
+        punten = knip_standen(reeks.punten, grenzen) if modus == "standen" else reeks.punten
+        for i, tarief in enumerate(tarieven):
+            if modus == "standen":
+                # De stand op de grens hoort bij beide periodes: eind van de ene, begin van de andere.
+                deel = [(t, w) for t, w in punten if tarief_op(tarieven, t) == i or (i < len(grenzen) and t == grenzen[i])]
+                per_maand, gedekt = standen_per_maand(deel)
+                for m, dagen in gedekt.items():
+                    dekking[m, i] = max(dekking.get((m, i), 0.0), dagen)
+            else:
+                per_maand = verbruik_per_maand([(t, w) for t, w in punten if tarief_op(tarieven, t) == i])
+            for m, hoeveelheid in per_maand.items():
+                rij = maanden.setdefault(m, Maand(m))
+                if reeks.soort == GAS:
+                    rij.gas_m3 += hoeveelheid
+                    rij.kosten_gas += hoeveelheid * tarief.gas_per_m3
+                elif reeks.soort == STROOM:
+                    rij.stroom_kwh += hoeveelheid
+                    rij.kosten_stroom += hoeveelheid * tarief.stroomprijs(reeks.dal)
+                else:
+                    rij.terug_kwh += hoeveelheid
+                    rij.kosten_stroom -= hoeveelheid * tarief.terugleverprijs(reeks.dal)
+
+    if modus == "verbruik":
+        momenten = sorted({t for r in reeksen for t, _ in r.punten})
+        stap = dagen_per_regel(momenten)
+        for t in momenten:
+            sleutel = (maand_van(t), tarief_op(tarieven, t))
+            dekking[sleutel] = dekking.get(sleutel, 0.0) + stap
+
+    # Vaste kosten naar rato van het deel van de maand waar data voor is.
     for m, rij in maanden.items():
-        rij.kosten_gas = rij.gas_m3 * tarieven["gas_per_m3"]
-        rij.kosten_stroom = (
-            rij.stroom_kwh * tarieven["stroom_per_kwh"] - rij.terug_kwh * tarieven["teruglevering_per_kwh"]
-        )
-        # Vaste kosten naar rato van het deel van de maand waar data voor is.
-        rij.dagen = dekking.get(m, 0.0)
-        rij.vast = vast_per_maand * rij.dagen / dagen_in_maand(m)
+        dagen = {i: d for (maand, i), d in dekking.items() if maand == m}
+        gedekt = sum(dagen.values())
+        rij.dagen = min(gedekt, dagen_in_maand(m))
+        for i, d in dagen.items():
+            rij.vast += tarieven[i].vast_per_maand * d / gedekt * rij.dagen / dagen_in_maand(m)
     return [maanden[m] for m in sorted(maanden)]
 
 
@@ -444,6 +572,12 @@ def main(argv: list[str] | None = None) -> int:
     onvolledig = [m.maand for m in maanden if m.dagen < dagen_in_maand(m.maand) - 0.5]
     if onvolledig:
         print(f"\nOnvolledige maanden (vaste kosten naar rato): {', '.join(onvolledig)}")
+    if len(tarieven) > 1:
+        print("\nTarieven per periode:")
+        for t in tarieven:
+            print(f"  - {t}{' (salderen)' if t.salderen else ''}")
+    if buiten_periodes(reeksen, tarieven, modus):
+        print("\nLet op: een deel van je data valt buiten de periodes in je tarieven. Daarvoor is de dichtstbijzijnde periode gebruikt.")
     if tarieven_pad is None:
         print("\nLet op: standaardtarieven gebruikt. Vul je eigen tarieven in tarieven.toml in.")
     if args.uitvoer:

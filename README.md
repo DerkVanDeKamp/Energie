@@ -65,17 +65,41 @@ Eneco, Vattenfall, Essent en anderen laten je in de app of op Mijn-omgeving je v
 
 Pas `tarieven.toml` aan met de prijzen uit je contract. Dit bestand wordt automatisch gebruikt als het in de map staat waar je het script draait. Een ander bestand kan ook: `--tarieven ander.toml`.
 
+Per periode maak je een blok `[[periode]]`. Elk uur (of elke dag) in je data krijgt het tarief dat toen gold. Zo reken je 2026 met de oude prijzen en 2027 met de nieuwe:
+
+```toml
+[[periode]]
+van = 2026-01-01
+tot_en_met = 2026-12-31
+salderen = true
+stroom_per_kwh = 0.27
+# ...
+
+[[periode]]
+van = 2027-01-01
+stroom_per_kwh = 0.27
+teruglevering_per_kwh = 0.08
+# ...
+```
+
 | Instelling | Betekenis |
 |---|---|
+| `van` | eerste dag van de periode |
+| `tot_en_met` | laatste dag; mag weg, dan loopt de periode door tot de volgende |
 | `stroom_per_kwh` | all-in prijs per kWh (incl. energiebelasting en btw) |
-| `teruglevering_per_kwh` | vergoeding per teruggeleverde kWh (met salderen gelijk aan stroomprijs) |
+| `stroom_dal_per_kwh` | daltarief, alleen nodig als het anders is dan normaal |
+| `salderen` | `true`: teruglevering telt tegen je stroomprijs (t/m 2026). `teruglevering_per_kwh` is dan niet nodig en wordt niet gebruikt |
+| `teruglevering_per_kwh` | vergoeding per teruggeleverde kWh zonder salderen (vanaf 2027) |
+| `terugleverkosten_per_kwh` | kosten per teruggeleverde kWh, standaard 0 |
 | `gas_per_m3` | all-in prijs per m3 |
 | `vaste_kosten_per_maand` | vastrecht leverancier plus netbeheerkosten, stroom en gas samen |
 | `vermindering_energiebelasting_per_jaar` | belastingkorting, wordt per maand verrekend |
 
-De waarden in het bestand zijn voorbeelden, geen actuele prijzen. Let op: salderen stopt per 1 januari 2027. Zet `teruglevering_per_kwh` dan op de terugleververgoeding van je leverancier.
+De waarden in het bestand zijn voorbeelden, geen actuele prijzen. Valt je data buiten de periodes, dan gebruikt het script de dichtstbijzijnde periode en meldt dat. Een oud bestand zonder `[[periode]]` werkt nog: dan geldt één tarief voor alles.
 
-Teruglevering wordt per maand helemaal tegen `teruglevering_per_kwh` verrekend. Lever je over een heel jaar meer terug dan je afneemt, dan krijg je voor dat overschot in het echt alleen de (lagere) terugleververgoeding. Je jaartotaal valt dan te gunstig uit.
+Daltarief wordt herkend aan `dal`, `laag` of `T1` in de kolomnaam, of aan de kolom `Tarief` in de ENGIE-export.
+
+Met `salderen = true` telt alle teruglevering tegen de stroomprijs. Lever je over een heel jaar meer terug dan je afneemt, dan krijg je voor dat overschot in het echt alleen de (lagere) terugleververgoeding. Je jaartotaal valt dan te gunstig uit.
 
 Vaste kosten worden naar rato berekend als een maand maar deels in je data zit.
 
